@@ -245,6 +245,9 @@ def main() -> None:
                 [list(detail_row[0])], columns=detail_columns
             ).T.reset_index()
             detail_df.columns = ["column", "value"]
+            detail_df["value"] = detail_df["value"].map(
+                lambda value: "" if value is None else str(value)
+            )
             st.dataframe(detail_df, width="stretch", hide_index=True)
 
         provider_total = conn.execute(
