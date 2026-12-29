@@ -1,0 +1,179 @@
+# MagnaCare PPO In-Network Data Extractor
+
+Streaming extractor for the CMS Transparency-in-Coverage (TiC) file
+`data/raw/MagnaCarePPO_In-Network.json` (~451 MB). The JSON is never loaded
+fully into memory; all passes use `ijson` with `use_float=True`.
+
+## Project layout
+
+```
+data/raw/MagnaCarePPO_In-Network.json   # input (not committed)
+data/processed/magnacare.db             # standardized SQLite DB (not committed)
+output/magnacare_raw.xlsx               # raw Excel workbook (not committed)
+scripts/json_to_excel.py                # step 1: raw streaming export to Excel
+scripts/load_standard.py                # step 2: clean + load SQLite
+app.py                                  # step 3: Streamlit browser (read-only DB)
+requirements.txt
+```
+
+## Setup
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+Place the source file at `data/raw/MagnaCarePPO_In-Network.json`.
+
+## Run
+
+### 1. Raw JSON -> Excel (`scripts/json_to_excel.py`)
+
+No cleaning or renaming. Sheets: `Metadata`, `Rates_1..n`, `Providers`.
+
+```powershell
+# quick test on the first 5 billing items
+python scripts/json_to_excel.py --limit 5
+
+# full run -> output/magnacare_raw.xlsx
+python scripts/json_to_excel.py
+```
+
+- One `Rates` row per `negotiated_prices` entry; lists such as
+  `service_code`, `billing_code_modifier` and `provider_references` are joined
+  with `|` in source order.
+- `Providers` has one row per `provider_group_id` + TIN + NPI.
+- `Rates_1..n` are split at a maximum of 1,000,000 data rows per sheet.
+- Workbook options: `constant_memory=True`, `strings_to_formulas=False`.
+  Codes, TINs and NPIs are written as text strings.
+
+### 2. Standardized SQLite load (`scripts/load_standard.py`)
+
+Rebuilds `data/processed/magnacare.db` on every run. Providers are loaded
+first, then rates. Rows are inserted in transactions of 50,000.
+
+```powershell
+# quick test on the first 5 billing items
+python scripts/load_standard.py --limit 5
+
+# full run -> data/processed/magnacare.db
+python scripts/load_standard.py
+```
+
+Both scripts also accept `--json PATH`. `load_standard.py` accepts `--db PATH`.
+
+The run prints the reconciliation:
+
+```
+read = inserted + duplicates + rejected
+```
+
+### 3. Streamlit viewer (`app.py`)
+
+Reads only `data/processed/magnacare.db` in read-only mode (`mode=ro`).
+The rates grid is ordered by `rate_id` and paginated with parameterized
+`LIMIT/OFFSET`; page sizes are 50 / 100 / 500. Filters: billing code, code
+type, setting, TIN, NPI. Provider details are queried only for the selected
+rate and are paginated separately; all rates are never joined to all providers.
+
+```powershell
+streamlit run app.py
+```
+
+## Database schema and column mapping
+
+### `providers`
+
+One row per `provider_group_id` + TIN + NPI (`provider_groups[].npi[]`).
+
+| DB column | Source / rule |
+|---|---|
+| `provider_group_id` | `provider_references[].provider_group_id` (text, trimmed) |
+| `network_name` | `provider_references[].network_name[]` trimmed, sorted, joined with `\|` |
+| `plan_type` | constant `"PPO"` |
+| `provider_name` | `provider_groups[].tin.business_name` (trimmed; empty if missing) |
+| `tin_type` | `provider_groups[].tin.type` |
+| `tin` | `provider_groups[].tin.value` (text) |
+| `npi` | `provider_groups[].npi[]` (text) |
+
+### `rates`
+
+One row per `negotiated_prices` entry. Rows with no `billing_code` or no
+`negotiated_rate` are rejected (not inserted). Exact duplicates are dropped
+using a SHA-256 hash of all cleaned fields.
+
+| DB column | Source / rule |
+|---|---|
+| `rate_id` | sequential integer assigned to inserted rows (1..N) |
+| `payer_name` | top-level `reporting_entity_name` |
+| `last_updated_on` | top-level `last_updated_on`, normalized to `YYYY-MM-DD` |
+| `billing_code_type` | item `billing_code_type` |
+| `billing_code_type_version` | item `billing_code_type_version` (text) |
+| `billing_code` | item `billing_code` (text) |
+| `name` | item `name` |
+| `description` | item `description` |
+| `negotiation_arrangement` | item `negotiation_arrangement` |
+| `setting` | `negotiated_prices[].setting` |
+| `billing_class` | `negotiated_prices[].billing_class` |
+| `place_of_service_code` | `negotiated_prices[].service_code[]` sorted, joined with `\|` |
+| `modifier` | `negotiated_prices[].billing_code_modifier[]` sorted, joined with `\|` |
+| `negotiated_type` | `negotiated_prices[].negotiated_type` |
+| `negotiated_rate` | `negotiated_prices[].negotiated_rate` (REAL, unchanged) |
+| `expiration_date` | `negotiated_prices[].expiration_date`, normalized to `YYYY-MM-DD` |
+| `additional_information` | `negotiated_prices[].additional_information` (optional, empty if missing) |
+| `provider_group_id` | `negotiated_rates[].provider_references[]` sorted, joined with `\|` |
+| `dq_flag` | `;`-joined data-quality flags (see below) |
+| `row_hash` | SHA-256 of all cleaned fields (UNIQUE, used for exact dedupe) |
+
+Cleaning rules: trim surrounding spaces; codes, TINs and NPIs remain text;
+lists are sorted and joined with `|`; dates are `YYYY-MM-DD`; missing values
+are empty strings. Values flagged as data-quality issues are never modified.
+
+### `rate_providers`
+
+Bridge table linking each inserted rate to every referenced
+`provider_group_id` (one row per group in the joined list). Indexed on
+`(rate_id, provider_group_id)` and `provider_group_id`.
+
+### `rejected`
+
+Rejected input rows with `source` (`"rates"`), `reason`
+(`missing_billing_code`, `missing_negotiated_rate`, `invalid_negotiated_rate`)
+and `raw_json` (the raw item fields, price and references).
+
+### `dq_flag` values (flag, never change)
+
+| Flag | Condition |
+|---|---|
+| `zero_rate` | `negotiated_rate == 0` |
+| `percentage_gt_1` | `negotiated_type == "percentage"` and `negotiated_rate > 1` |
+| `unknown_provider_group_id` | referenced `provider_group_id` not present in `provider_references` (or no references) |
+| `npi_not_10_digits` | the rate references a provider group containing a non-10-digit NPI |
+
+Multiple flags are joined with `;`.
+
+### Excel column names (raw workbook)
+
+`Rates_1..n` use original JSON field names: `negotiation_arrangement`, `name`,
+`billing_code_type`, `billing_code_type_version`, `billing_code`,
+`description`, `setting`, `negotiated_type`, `negotiated_rate`,
+`expiration_date`, `service_code`, `billing_class`, `billing_code_modifier`,
+`additional_information`, `provider_references`.
+
+`Providers` columns: `provider_group_id`, `network_name`, `npi`, `tin_type`,
+`tin`, `business_name`.
+
+`Metadata` columns: `field`, `value` (top-level metadata keys plus
+`source_file` and `file_size_mb`).
+
+## Expected full-file counts
+
+- Billing items (`in_network`): 35,194
+- Negotiated prices (`negotiated_prices`): 1,887,431
+- Provider references: 621
+- Provider groups (TIN groups): 41,688
+- Provider NPI rows: 202,441
+
+See the script output for the actual `read = inserted + duplicates + rejected`
+reconciliation and any data-quality flags.
