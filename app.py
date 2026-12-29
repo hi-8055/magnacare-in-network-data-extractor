@@ -193,7 +193,7 @@ def main() -> None:
                 "← Previous page",
                 disabled=page <= 1,
                 key="rates_prev",
-                use_container_width=True,
+                width="stretch",
             ):
                 st.session_state["page"] = page - 1
                 st.rerun()
@@ -207,7 +207,7 @@ def main() -> None:
                 "Next page →",
                 disabled=page >= total_pages,
                 key="rates_next",
-                use_container_width=True,
+                width="stretch",
             ):
                 st.session_state["page"] = page + 1
                 st.rerun()
@@ -217,7 +217,7 @@ def main() -> None:
             st.stop()
 
         rates_df = pd.DataFrame(rows, columns=columns)
-        st.dataframe(rates_df, use_container_width=True, hide_index=True)
+        st.dataframe(rates_df, width="stretch", hide_index=True)
 
         st.divider()
         st.subheader("Selected rate — provider details")
@@ -245,7 +245,7 @@ def main() -> None:
                 [list(detail_row[0])], columns=detail_columns
             ).T.reset_index()
             detail_df.columns = ["column", "value"]
-            st.dataframe(detail_df, use_container_width=True, hide_index=True)
+            st.dataframe(detail_df, width="stretch", hide_index=True)
 
         provider_total = conn.execute(
             """
@@ -278,7 +278,7 @@ def main() -> None:
                 "← Previous providers",
                 disabled=provider_page <= 1,
                 key="providers_prev",
-                use_container_width=True,
+                width="stretch",
             ):
                 st.session_state["provider_page"] = provider_page - 1
                 st.rerun()
@@ -294,7 +294,7 @@ def main() -> None:
                 "Next providers →",
                 disabled=provider_page >= provider_total_pages,
                 key="providers_next",
-                use_container_width=True,
+                width="stretch",
             ):
                 st.session_state["provider_page"] = provider_page + 1
                 st.rerun()
@@ -314,7 +314,7 @@ def main() -> None:
         )
         if provider_rows:
             providers_df = pd.DataFrame(provider_rows, columns=provider_columns)
-            st.dataframe(providers_df, use_container_width=True, hide_index=True)
+            st.dataframe(providers_df, width="stretch", hide_index=True)
         else:
             st.warning(
                 "No provider rows found for this rate's provider_group_id "
