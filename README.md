@@ -177,3 +177,30 @@ Multiple flags are joined with `;`.
 
 See the script output for the actual `read = inserted + duplicates + rejected`
 reconciliation and any data-quality flags.
+
+## Verified full run
+
+| Check | Result |
+|---|---|
+| Billing items (`in_network`) | 35,194 |
+| Prices read | 1,887,431 |
+| Rates inserted | 1,887,431 |
+| Exact duplicates dropped | 0 |
+| Rejected rows | 0 |
+| `rate_providers` rows | 5,909,607 |
+| Provider references | 621 |
+| Provider groups (TIN groups) | 41,688 |
+| Provider NPI rows | 202,441 |
+| `magnacare_raw.xlsx` sheets | `Metadata`, `Rates_1` (1,000,000), `Rates_2` (887,431), `Providers` (202,441) |
+
+`read = inserted + duplicates + rejected`: `1,887,431 = 1,887,431 + 0 + 0`.
+
+Full runtimes on the test machine: `json_to_excel.py` ~441s,
+`load_standard.py` ~205s.
+
+Data-quality flags observed (rows kept unchanged): 196,828 rates reference a
+provider group not present in `provider_references` (179,729 of them with no
+other flag), 16,792 rates reference a provider group containing a non-10-digit
+NPI, 7 percentage rates exceed 1, and zero-rate flags occur on 1,488 rows. The
+source contains 26 referenced provider_group_ids missing from
+`provider_references` and 1 NPI that is not 10 digits.
