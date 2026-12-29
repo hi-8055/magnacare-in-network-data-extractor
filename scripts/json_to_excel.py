@@ -90,6 +90,20 @@ def read_metadata(json_path: Path) -> dict:
     return metadata
 
 
+def as_rate_number(value):
+    """Return negotiated_rate as a numeric cell value (blank if missing)."""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return ""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (int, float)):
+        return value
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return as_text(value)
+
+
 def build_rate_row(item: dict, price: dict, refs) -> list:
     """Build one raw output row from an item, a price and its references."""
     return [
@@ -101,7 +115,7 @@ def build_rate_row(item: dict, price: dict, refs) -> list:
         as_text(item.get("description")),
         as_text(price.get("setting")),
         as_text(price.get("negotiated_type")),
-        as_text(price.get("negotiated_rate")),
+        as_rate_number(price.get("negotiated_rate")),
         as_text(price.get("expiration_date")),
         join_list(price.get("service_code")),
         as_text(price.get("billing_class")),

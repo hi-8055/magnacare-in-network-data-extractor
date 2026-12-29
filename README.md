@@ -46,7 +46,8 @@ python scripts/json_to_excel.py
 - `Providers` has one row per `provider_group_id` + TIN + NPI.
 - `Rates_1..n` are split at a maximum of 1,000,000 data rows per sheet.
 - Workbook options: `constant_memory=True`, `strings_to_formulas=False`.
-  Codes, TINs and NPIs are written as text strings.
+  `negotiated_rate` is written as a numeric cell; codes, TINs and NPIs are
+  written as text strings.
 
 ### 2. Standardized SQLite load (`scripts/load_standard.py`)
 
@@ -195,12 +196,26 @@ reconciliation and any data-quality flags.
 
 `read = inserted + duplicates + rejected`: `1,887,431 = 1,887,431 + 0 + 0`.
 
-Full runtimes on the test machine: `json_to_excel.py` ~441s,
+Full runtimes on the test machine: `json_to_excel.py` ~375s (latest run),
 `load_standard.py` ~205s.
 
 Data-quality flags observed (rows kept unchanged): 196,828 rates reference a
 provider group not present in `provider_references` (179,729 of them with no
 other flag), 16,792 rates reference a provider group containing a non-10-digit
-NPI, 7 percentage rates exceed 1, and zero-rate flags occur on 1,488 rows. The
-source contains 26 referenced provider_group_ids missing from
-`provider_references` and 1 NPI that is not 10 digits.
+NPI, 7 percentage rates exceed 1, and zero-rate flags occur on 1,488 rows.
+
+### Independently verified missing provider_group_ids
+
+A standalone `ijson` streaming pass over the raw JSON (without
+`load_standard.py`) found 621 `provider_group_id` values in
+`provider_references` and **26** referenced IDs that are missing from it.
+Those missing IDs affect **196,828** negotiated price rows (each in a rate
+group whose `provider_references` contains at least one missing ID):
+
+`10006001`, `10053001`, `10120001`, `10165001`, `10329001`, `10354001`,
+`10428001`, `10429001`, `10430001`, `10431001`, `10432001`, `10433001`,
+`10434001`, `10435001`, `10436001`, `10437001`, `10438001`, `10439001`,
+`10440001`, `10441001`, `10442001`, `10443001`, `10444001`, `10445001`,
+`10446001`, `10447001`.
+
+The source also contains 1 NPI that is not 10 digits.

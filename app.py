@@ -105,7 +105,7 @@ def main() -> None:
             st.divider()
             st.button("Reset filters", on_click=reset_filters)
 
-        billing_code = billing_code.strip()
+        billing_code = billing_code.strip().upper()
         tin = tin.strip()
         npi = npi.strip()
 
