@@ -10,9 +10,11 @@ fully into memory; all passes use `ijson` with `use_float=True`.
 data/raw/MagnaCarePPO_In-Network.json   # input (not committed)
 data/processed/magnacare.db             # standardized SQLite DB (not committed)
 output/magnacare_raw.xlsx               # raw Excel workbook (not committed)
-scripts/json_to_excel.py                # step 1: raw streaming export to Excel
-scripts/load_standard.py                # step 2: clean + load SQLite
-app.py                                  # step 3: Streamlit browser (read-only DB)
+scripts/download.py                     # download raw MRF JSON (zip/gz/json)
+scripts/json_to_excel.py                # raw streaming export to Excel
+scripts/load_standard.py                # clean + load SQLite
+app.py                                  # Streamlit browser (read-only DB)
+Makefile                                # cross-platform GNU make targets
 requirements.txt
 ```
 
@@ -24,11 +26,100 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Place the source file at `data/raw/MagnaCarePPO_In-Network.json`.
+With GNU make available, `make install` runs the same pip install. On Windows,
+activate `.venv` first (or pass `PYTHON=.venv/Scripts/python.exe` to make).
+GNU make can be installed with e.g. `choco install make`, Scoop, or MSYS2.
+
+## Make targets
+
+Run `make` (or `make help`) to print the target list. All targets are
+`.PHONY`. Override the interpreter with `PYTHON=...`; default is `python`.
+
+| Target | Command run |
+|---|---|
+| `make help` | Show targets (default) |
+| `make install` | `$(PYTHON) -m pip install -r requirements.txt` |
+| `make download` | `$(PYTHON) scripts/download.py` |
+| `make extract` | `$(PYTHON) scripts/json_to_excel.py` |
+| `make pipeline` | `$(PYTHON) scripts/load_standard.py` |
+| `make app` | `$(PYTHON) -m streamlit run app.py` |
+| `make all` | `download`, then `extract`, then `pipeline` |
+
+```powershell
+make install
+make download
+make extract
+make pipeline
+make app
+make all
+
+# Windows with a venv that is not activated:
+make PYTHON=".venv/Scripts/python.exe" all
+```
+
+### Direct Python commands (without make)
+
+```powershell
+python -m pip install -r requirements.txt
+python scripts/download.py
+python scripts/json_to_excel.py
+python scripts/load_standard.py
+python -m streamlit run app.py
+
+# Windows venv without activation:
+.venv\Scripts\python.exe scripts\download.py
+.venv\Scripts\python.exe scripts\json_to_excel.py
+.venv\Scripts\python.exe scripts\load_standard.py
+.venv\Scripts\python.exe -m streamlit run app.py
+```
 
 ## Run
 
-### 1. Raw JSON -> Excel (`scripts/json_to_excel.py`)
+### 1. Download the raw file (`scripts/download.py`)
+
+Saves the uncompressed JSON to `data/raw/MagnaCarePPO_In-Network.json`.
+Chunks are streamed to a `.part` file and renamed only after the complete
+download/extraction succeeds. `.zip` and `.gz` sources are decompressed by
+streaming as well. If the output file already exists it is skipped unless
+`--force` is passed. HTTP errors and HTML responses fail with a clear error.
+
+**How to get the URL:** open the official MagnaCare Transparency page:
+
+```
+https://clm.magnacare.com/transparency
+```
+
+Click **MagnaCare In Network File**. The portal actually serves a ZIP named
+`MagnaCarePPO_In-Network.zip` through a short-lived signed blob URL; do not
+hard-code that signed URL because it expires. The stable public portal page
+above is the default for `scripts/download.py` and is confirmed for this
+project. When given the portal URL, the script reads the portal's
+`/Transparency/magnacare/quick-links` endpoint, finds the MagnaCare PPO
+In-Network entry, requests a fresh signed download URL from the portal's
+`/Transparency/magnacare/download-file` endpoint, then streams the download.
+
+URL precedence: `--url`, then the `MRF_URL` environment variable, then the
+default stable portal URL. A direct `.json`, `.json.gz`, or `.zip` URL from
+the portal also works with `--url` or `MRF_URL`.
+
+```powershell
+# download using the default stable portal URL -> data/raw/MagnaCarePPO_In-Network.json
+python scripts/download.py
+
+# explicit URL / MRF_URL
+python scripts/download.py --url "https://clm.magnacare.com/transparency"
+$env:MRF_URL = "https://clm.magnacare.com/transparency"
+python scripts/download.py
+
+# overwrite an existing file; or write to a temporary path
+python scripts/download.py --force
+python scripts/download.py --output "C:\Temp\magnacare_test.json"
+```
+
+`--url` can be the MagnaCare portal page or a direct `.json` / `.gz` / `.zip`
+file URL. `--output` defaults to `data/raw/MagnaCarePPO_In-Network.json`.
+
+### 2. Raw JSON -> Excel (`scripts/json_to_excel.py`)
 
 No cleaning or renaming. Sheets: `Metadata`, `Rates_1..n`, `Providers`.
 
@@ -49,7 +140,7 @@ python scripts/json_to_excel.py
   `negotiated_rate` is written as a numeric cell; codes, TINs and NPIs are
   written as text strings.
 
-### 2. Standardized SQLite load (`scripts/load_standard.py`)
+### 3. Standardized SQLite load (`scripts/load_standard.py`)
 
 Rebuilds `data/processed/magnacare.db` on every run. Providers are loaded
 first, then rates. Rows are inserted in transactions of 50,000.
@@ -70,7 +161,7 @@ The run prints the reconciliation:
 read = inserted + duplicates + rejected
 ```
 
-### 3. Streamlit viewer (`app.py`)
+### 4. Streamlit viewer (`app.py`)
 
 Reads only `data/processed/magnacare.db` in read-only mode (`mode=ro`).
 The rates grid is ordered by `rate_id` and paginated with parameterized
