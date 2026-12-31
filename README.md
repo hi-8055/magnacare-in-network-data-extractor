@@ -10,8 +10,10 @@ fully into memory; all passes use `ijson` with `use_float=True`.
 data/raw/MagnaCarePPO_In-Network.json   # input (not committed)
 data/processed/magnacare.db             # standardized SQLite DB (not committed)
 output/magnacare_raw.xlsx               # raw Excel workbook (not committed)
+output/magnacare_scrubbed.xlsx          # scrubbed Excel workbook (not committed)
 scripts/download.py                     # download raw MRF JSON (zip/gz/json)
 scripts/json_to_excel.py                # raw streaming export to Excel
+scripts/scrub_to_excel.py               # scrubbed streaming export to Excel
 scripts/load_standard.py                # clean + load SQLite
 app.py                                  # Streamlit browser (read-only DB)
 Makefile                                # cross-platform GNU make targets
@@ -41,6 +43,7 @@ Run `make` (or `make help`) to print the target list. All targets are
 | `make install` | `$(PYTHON) -m pip install -r requirements.txt` |
 | `make download` | `$(PYTHON) scripts/download.py` |
 | `make extract` | `$(PYTHON) scripts/json_to_excel.py` |
+| `make scrub` | `$(PYTHON) scripts/scrub_to_excel.py` |
 | `make pipeline` | `$(PYTHON) scripts/load_standard.py` |
 | `make app` | `$(PYTHON) -m streamlit run app.py` |
 | `make all` | `download`, then `extract`, then `pipeline` |
@@ -49,6 +52,7 @@ Run `make` (or `make help`) to print the target list. All targets are
 make install
 make download
 make extract
+make scrub
 make pipeline
 make app
 make all
@@ -63,12 +67,14 @@ make PYTHON=".venv/Scripts/python.exe" all
 python -m pip install -r requirements.txt
 python scripts/download.py
 python scripts/json_to_excel.py
+python scripts/scrub_to_excel.py
 python scripts/load_standard.py
 python -m streamlit run app.py
 
 # Windows venv without activation:
 .venv\Scripts\python.exe scripts\download.py
 .venv\Scripts\python.exe scripts\json_to_excel.py
+.venv\Scripts\python.exe scripts\scrub_to_excel.py
 .venv\Scripts\python.exe scripts\load_standard.py
 .venv\Scripts\python.exe -m streamlit run app.py
 ```
@@ -140,7 +146,99 @@ python scripts/json_to_excel.py
   `negotiated_rate` is written as a numeric cell; codes, TINs and NPIs are
   written as text strings.
 
-### 3. Standardized SQLite load (`scripts/load_standard.py`)
+### 3. Scrubbed JSON -> Excel (`scripts/scrub_to_excel.py`)
+
+Streams the raw JSON with `ijson` and writes
+`output/magnacare_scrubbed.xlsx` using `xlsxwriter` with
+`constant_memory=True`. The existing scripts, database and dashboard are not
+modified.
+
+```powershell
+# quick test on the first 5 billing items
+python scripts/scrub_to_excel.py --limit 5
+
+# full run -> output/magnacare_scrubbed.xlsx
+python scripts/scrub_to_excel.py
+```
+
+Sheets:
+
+- `PR`: one row per unique `provider_group_id` + `npi` + `tinT` + `tin`
+  combination.
+- `NR_1..n`: one row per negotiated price **per referenced**
+  `provider_group_id`, split at a maximum of 1,000,000 data rows per sheet.
+  Repeated rows are kept, rows whose `provider_group_id` is missing from `PR`
+  are kept, and `negR` is never changed.
+
+If a `bCls`, `negA`, `negT` or `tinT` value is outside the supported lists
+below, the script stops with an error naming the field/value and does not write
+output. No value is guessed. Unlisted `bCT` values are kept exactly as in the
+source (text) and reported as a warning with their item and NR row counts.
+
+#### Scrubbed column mapping
+
+`PR` columns:
+
+| Excel column | Rule |
+|---|---|
+| `provider_group_id` | `provider_references[].provider_group_id` (text, trimmed) |
+| `npi` | `provider_groups[].npi[]` (text, trimmed; one row per unique combination) |
+| `tinT` | `provider_groups[].tin.type` code (number, see below) |
+| `tin` | `provider_groups[].tin.value` (text, trimmed, hyphens removed) |
+
+`NR_1..n` columns:
+
+| Excel column | Source / rule |
+|---|---|
+| `provider_group_id` | `negotiated_rates[].provider_references[]` (text, trimmed, one row per referenced group) |
+| `bC` | item `billing_code` (text) |
+| `bCT` | item `billing_code_type` (text, unchanged) |
+| `bCls` | `negotiated_prices[].billing_class` code (number) |
+| `bCModifier` | `negotiated_prices[].billing_code_modifier[]` trimmed, sorted, joined with `\|` (text; empty cell when missing) |
+| `svcCode` | `negotiated_prices[].service_code[]` trimmed, sorted, joined with `\|` (text; empty cell when missing) |
+| `negT` | `negotiated_prices[].negotiated_type` code (number) |
+| `negR` | `negotiated_prices[].negotiated_rate` (number, unchanged; empty cell when missing) |
+| `negA` | item `negotiation_arrangement` code (number) |
+
+Cleaning rules: text values are trimmed; TINs have hyphens removed and are
+never padded; missing values are empty cells (never the text `"null"`).
+`provider_group_id`, `bC`, `bCT`, `npi`, `tin`, `svcCode` and `bCModifier` are
+written as text; `negR` and the `bCls`, `negT`, `negA` and `tinT` codes are
+written as numbers. Any EIN whose cleaned TIN is not 9 digits or NPI that is
+not 10 digits is counted in the report but the row is kept.
+
+#### Code mappings
+
+| Field | Allowed source values -> output code |
+|---|---|
+| `bCls` | `institutional` = 1, `professional` = 2 |
+| `negA` | `ffs` = 1, `bundle` = 2, `capitation` = 3 |
+| `negT` | `negotiated` = 1, `derived` = 2, `fee schedule` = 3, `percentage` = 4, `per diem` = 5 |
+| `tinT` | `ein` = 1, `npi` = 2 (case-insensitive) |
+| `bCT` | text unchanged; expected values: `CPT`, `HIPPS`, `MS-DRG`, `RC`, `LOCAL`, `ICD`, `HCPCS`, `CDT`, `APC`; unlisted values are kept as source text and reported as a warning |
+
+Unlisted `bCls`, `negA`, `negT` or `tinT` values stop the run with an error.
+Unlisted `bCT` values are kept and reported with item and NR row counts. The
+script prints PR rows, NR rows, sheet counts, repeated NR rows (counted with a
+temporary SQLite table), NR rows with no `PR` match, invalid EIN/NPI counts,
+unlisted `bCT` warnings, output size and runtime.
+
+#### Verified full scrub run
+
+| Check | Result |
+|---|---|
+| `PR` rows | 202,433 |
+| `NR` rows | 5,909,607 |
+| `NR` sheets | `NR_1..NR_5` (1,000,000 each), `NR_6` (909,607) |
+| Repeated `NR` rows (temporary SQLite table) | 0 |
+| `NR` rows with no `PR` match | 301,983 |
+| Invalid EINs (not 9 digits, rows kept) | 3 |
+| Invalid NPIs (not 10 digits, rows kept) | 1 in `npi`, 0 in `tin` |
+| Unlisted `bCT` values (rows kept as source text) | `CSTM-ALL` (1 item, 33 NR rows), `TOB` (2 items, 36 NR rows) |
+| `magnacare_scrubbed.xlsx` size | 186,768,479 bytes (178.12 MB) |
+| Full runtime | 895.7s |
+
+### 4. Standardized SQLite load (`scripts/load_standard.py`)
 
 Rebuilds `data/processed/magnacare.db` on every run. Providers are loaded
 first, then rates. Rows are inserted in transactions of 50,000.
@@ -161,7 +259,7 @@ The run prints the reconciliation:
 read = inserted + duplicates + rejected
 ```
 
-### 4. Streamlit viewer (`app.py`)
+### 5. Streamlit viewer (`app.py`)
 
 Reads only `data/processed/magnacare.db` in read-only mode (`mode=ro`).
 The rates grid is ordered by `rate_id` and paginated with parameterized
